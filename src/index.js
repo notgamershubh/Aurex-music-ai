@@ -282,7 +282,7 @@ export default {
                 contents: [{ parts: [{ text: enhancedPrompt }] }],
                 generationConfig: {
                   responseModalities: ["TEXT", "IMAGE"],
-                  imageConfig: { aspectRatio: "16:9", imageSize: "1K" }
+                  imageConfig: { aspectRatio: body?.aspectRatio === "1:1" ? "1:1" : "16:9", imageSize: "1K" }
                 }
               }),
               signal: AbortSignal.timeout(90000)
@@ -309,6 +309,41 @@ export default {
       } catch (error) {
         console.error("AUREX image error:", error?.message || String(error));
         return json({ error: "Image generation unavailable or free usage limit reached." }, 502);
+      }
+    }
+
+
+    // AUREX Minecraft Studio: create a compact Java Edition build plan for .mcfunction export.
+    if (url.pathname === "/api/minecraft/build") {
+      if (request.method !== "POST") return json({ error: "Use POST." }, 405);
+      if (!env.AI) return json({ error: "Workers AI binding is missing." }, 503);
+      const body = await readBody(request);
+      const prompt = String(body?.prompt || "").trim();
+      if (!prompt || prompt.length > 700) return json({ error: "Enter a build prompt under 700 characters." }, 400);
+      try {
+        const result = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+          messages: [
+            { role: "system", content: "You design practical Minecraft Java Edition structures. Return ONLY valid JSON, no markdown: {\"name\":string,\"description\":string,\"fills\":[{\"from\":[x,y,z],\"to\":[x,y,z],\"block\":string}]}. Coordinates must be relative to the player using integer offsets from -32 to 32. Use at most 90 cuboids. Blocks must be valid vanilla Minecraft Java block IDs with namespace minecraft: (examples minecraft:stone_bricks, minecraft:oak_planks, minecraft:glass). Make a coherent, buildable structure with a floor, walls, roof and details when appropriate. Keep all coordinates within -32..32. Do not include commands, functions, entities, redstone contraptions, or unsafe content." },
+            { role: "user", content: "Create a Minecraft Java build plan for: " + prompt }
+          ],
+          max_tokens: 1800
+        });
+        let raw = result?.response;
+        if (raw && typeof raw === "object") raw = raw.response || raw.text || JSON.stringify(raw);
+        if (typeof raw !== "string") throw new Error("Empty build plan.");
+        raw = raw.trim().replace(/^\x60\x60\x60(?:json)?\s*/i, "").replace(/\s*\x60\x60\x60$/, "");
+        const parsed = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
+        if (!Array.isArray(parsed.fills) || !parsed.fills.length) throw new Error("No build blocks returned.");
+        const fills = parsed.fills.slice(0, 90).map((f) => {
+          const coord = (v) => Array.isArray(v) && v.length === 3 && v.every(n => Number.isInteger(n) && n >= -32 && n <= 32);
+          const block = String(f.block || "").toLowerCase();
+          if (!coord(f.from) || !coord(f.to) || !/^minecraft:[a-z0-9_]+$/.test(block)) throw new Error("Invalid build instruction.");
+          return { from: f.from, to: f.to, block };
+        });
+        return json({ ok: true, name: String(parsed.name || "AUREX Minecraft Build").slice(0, 80), description: String(parsed.description || "").slice(0, 300), fills });
+      } catch (error) {
+        console.error("AUREX Minecraft build error:", error?.message || String(error));
+        return json({ error: "Could not create a valid build plan. Try a simpler prompt." }, 502);
       }
     }
 
